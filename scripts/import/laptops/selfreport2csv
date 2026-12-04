@@ -185,7 +185,7 @@ def main():
 
     # 0b. Before any renaming: which Self-Report instruments each record has
     #     a response for (drives Import form status and token fan-out)
-    responded = instrument_responses(data, self_report_api)
+    responded = instrument_responses(data, self_report_api, args.verbose)
 
     # 1. Address RPIR
     data = coalesce_rpir_fields(data)
@@ -557,16 +557,29 @@ def recode_values(data: pd.DataFrame, api: rc.Project) -> pd.DataFrame:
     return data
 
 
-def instrument_responses(data: pd.DataFrame, api: rc.Project) -> pd.DataFrame:
+def instrument_responses(data: pd.DataFrame, api: rc.Project,
+                         verbose: bool = False) -> pd.DataFrame:
     """
     For each record (indexed by record_id) and each exported Self-Report
     instrument, True if the instrument has a response: its status is
     Complete, or any of its own fields holds a value.
 
+    Only fields a respondent actually answers count: calc fields and fields
+    pre-filled by action tags (@DEFAULT, @NOW, @CALCTEXT, piping into
+    @HIDDEN fields, ...) are ignored, because they hold values on records
+    where the instrument was never opened.
+
     Must run before renaming, while columns still carry Self-Report names.
     """
+    prefilled = re.compile(
+        r'@(DEFAULT|NOW|TODAY|CALCTEXT|CALCDATE|SETVALUE|HIDDEN|READONLY)',
+        re.IGNORECASE)
     form_fields = {}
     for f in api.metadata:
+        if f['field_type'] in ('calc', 'descriptive'):
+            continue
+        if prefilled.search(f.get('field_annotation', '') or ''):
+            continue
         form_fields.setdefault(f['form_name'], set()).add(f['field_name'])
 
     indexed = data.set_index('record_id', drop=False)
@@ -575,11 +588,29 @@ def instrument_responses(data: pd.DataFrame, api: rc.Project) -> pd.DataFrame:
         own = form_fields.get(form, set()) - {'record_id'}
         cols = [c for c in indexed.columns
                 if c in own or c.split('___')[0] in own]
-        has_value = (indexed[cols].notna().any(axis=1) if cols
-                     else pd.Series(False, index=indexed.index))
+        if cols:
+            filled = indexed[cols].notna()
+            # unchecked checkboxes export as "0"; they are not answers
+            box = [c for c in cols if '___' in c]
+            if box:
+                filled[box] = filled[box] & (indexed[box].astype(str) != '0')
+            has_value = filled.any(axis=1)
+        else:
+            filled = None
+            has_value = pd.Series(False, index=indexed.index)
         status = indexed.get(f'{form}_complete',
                              pd.Series(None, index=indexed.index))
-        responded[form] = has_value | (status.astype(str) == '2')
+        complete = status.astype(str) == '2'
+        responded[form] = has_value | complete
+
+        if verbose and filled is not None:
+            by_value_only = has_value & ~complete
+            if by_value_only.any():
+                top = filled[by_value_only].sum().sort_values(ascending=False)
+                top = top[top > 0].head(5)
+                print(f"{form}: {int(responded[form].sum())} with a response "
+                      f"({int(by_value_only.sum())} by field values, not "
+                      f"status); most-filled fields: {top.to_dict()}")
     return responded
 
 
@@ -662,10 +693,19 @@ def set_completion_fields(upload: pd.DataFrame,
 
     import_forms = {f['form_name'] for f in target_api.metadata}
     import_fields = set(target_api.field_names)
+    field_form = {f['field_name']: f['form_name'] for f in target_api.metadata}
+    upload = upload.astype(object)
     for import_form, sources in IMPORT_FORM_SOURCES.items():
         if import_form not in import_forms:
             continue
         has_response = responded[sources].any(axis=1)
+        # A form without a response sends none of its fields, so unchecked
+        # checkbox zeros or pre-visit routing values can never overwrite an
+        # existing Import record that happens to share the record_id.
+        form_cols = [c for c in upload.columns
+                     if field_form.get(c) == import_form]
+        if form_cols:
+            upload.loc[~has_response, form_cols] = None
         upload[f'{import_form}_complete'] = (
             has_response.map({True: '1', False: None}))
         token_field = IMPORT_FORM_TOKEN.get(import_form)
