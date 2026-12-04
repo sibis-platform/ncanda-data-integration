@@ -52,9 +52,13 @@ ROUTING_FORMS = {'pre_youth_report_2', 'youth_report_pre'}
 # has a response. youth_report_1b is fed by the ASR items that live in the
 # Self-Report youth_report_2 instrument.
 IMPORT_FORM_SOURCES = {
+    # annual_interview_youth_report_1 is deliberately not a source: it is
+    # Complete on hundreds of visits whose YR1 came from LimeSurvey under a
+    # different record_id, and would create a near-empty second YR1 for
+    # them. Its sim_* items are sent only when the YR1 instruments have a
+    # response.
     'youth_report_1': ['youth_report_1', 'youth_report_1_cddr',
-                       'youth_report_1_fhi', 'youth_report_1_tbi',
-                       'annual_interview_youth_report_1'],
+                       'youth_report_1_fhi', 'youth_report_1_tbi'],
     'youth_report_1b': ['youth_report_2'],
     'youth_report_2': ['youth_report_2'],
     'limesurvey_ssaga_part_1_youth': ['limesurvey_ssaga_part1_youth'],
@@ -725,7 +729,12 @@ def write_records(
     DAG-based subdirectory of `output_dir` and return list of paths written to
     """
     written_files: List[Path] = []
+    status_cols = [c for c in upload.columns if c.endswith('_complete')]
     for _, row in upload.reset_index().iterrows():
+        # No Import form has a response: nothing to send (uploading would
+        # only create a bare record_id in the Import project)
+        if not row[status_cols].notna().any():
+            continue
         dag = row['redcap_data_access_group']
         if pd.isnull(dag):
             dag = 'none'
