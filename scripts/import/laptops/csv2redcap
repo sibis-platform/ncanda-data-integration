@@ -87,6 +87,10 @@ if not project:
 
     sys.exit()
 
+# Field -> form lookup, used to protect individual forms marked Complete
+field_form = {field['field_name']: field['form_name']
+              for field in project.metadata}
+
 # List of failed files
 failed = []
 
@@ -346,19 +350,36 @@ def process_file(fname):
         row['record_id'] = re.sub(r'(#|&|\+|\')', '?', row['record_id'])
 
         record_id = row['record_id']
-        if complete_fields:
-            if record_id in existing_data.index.tolist():
-                already_complete = any(
-                    normalize_redcap_value(existing_data[field][record_id]) == "2"
-                    for field in complete_fields
-                    if field in existing_data.columns
-                )
-
-                if already_complete:
-                    if args.force_update:
-                        print("Forcing update of 'Complete' record", record_id)
-                    else:
+        if complete_fields and record_id in existing_data.index.tolist():
+            # Protect each form already marked Complete (2) in REDCap by
+            # dropping that form's fields from the upload. A single-form file
+            # (LimeSurvey path) is skipped entirely, as before; a multi-form
+            # file (Self-Report path) still updates its other forms.
+            complete_forms = [
+                field[:-len('_complete')] for field in complete_fields
+                if field in existing_data.columns
+                and normalize_redcap_value(existing_data[field][record_id]) == "2"
+            ]
+            if complete_forms:
+                if args.force_update:
+                    print("Forcing update of 'Complete' record", record_id)
+                else:
+                    protected = [
+                        col for col in row.index
+                        if field_form.get(col) in complete_forms
+                        or col in ['%s_complete' % f for f in complete_forms]
+                    ]
+                    row = row.drop(labels=protected)
+                    substantive = [
+                        col for col in row.dropna().index
+                        if col not in ['record_id', 'redcap_data_access_group',
+                                       'visit_information_complete']
+                    ]
+                    if not substantive:
                         continue
+                    if args.verbose:
+                        print("%s: leaving Complete form(s) %s untouched"
+                              % (record_id, ", ".join(complete_forms)))
 
         # DAG stuff
         if args.update_dag_only:

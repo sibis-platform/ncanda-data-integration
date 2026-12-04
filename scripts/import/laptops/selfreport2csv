@@ -21,6 +21,149 @@ from typing import List, Tuple
 import sys
 import re
 
+import recover_yn_variables as recyn
+
+
+# Self-Report instruments exported to Imported from Laptops
+SELFREP_FORMS = [
+    # Routing / pre-visit instruments: their fields are transmitted, but they
+    # do not by themselves make a record ready to transmit
+    'pre_youth_report_2',
+    'youth_report_pre',
+    # Survey instruments
+    'youth_report_1',
+    'youth_report_1_cddr',
+    'youth_report_1_fhi',
+    'youth_report_1_tbi',
+    'annual_interview_youth_report_1',
+    'youth_report_2',
+    'limesurvey_ssaga_part1_youth',
+    'mri_report',
+    'participant_last_use_summary_plusnp',
+    'fitbit_intake_form',
+    'sleep_study_evening_questionnaire',
+    'sleep_study_presleep_questionnaire',
+    'sleep_study_morning_questionnaire',
+]
+ROUTING_FORMS = {'pre_youth_report_2', 'youth_report_pre'}
+
+# Which Self-Report instruments feed which Imported from Laptops form. An
+# Import form gets status 1 (Unverified) when any of its source instruments
+# has a response. youth_report_1b is fed by the ASR items that live in the
+# Self-Report youth_report_2 instrument.
+IMPORT_FORM_SOURCES = {
+    'youth_report_1': ['youth_report_1', 'youth_report_1_cddr',
+                       'youth_report_1_fhi', 'youth_report_1_tbi',
+                       'annual_interview_youth_report_1'],
+    'youth_report_1b': ['youth_report_2'],
+    'youth_report_2': ['youth_report_2'],
+    'limesurvey_ssaga_part_1_youth': ['limesurvey_ssaga_part1_youth'],
+    'mri_report': ['mri_report'],
+    'participant_last_use_summary': ['participant_last_use_summary_plusnp'],
+    'fitbit_intake_form': ['fitbit_intake_form'],
+    'sleep_study_evening_questionnaire': ['sleep_study_evening_questionnaire'],
+    'sleep_study_presleep_questionnaire': ['sleep_study_presleep_questionnaire'],
+    'sleep_study_morning_questionnaire': ['sleep_study_morning_questionnaire'],
+}
+
+# Survey token field per Import form (filled from redcap_survey_identifier for
+# forms that have a response)
+IMPORT_FORM_TOKEN = {
+    'youth_report_1': 'youthreport1_token',
+    'youth_report_2': 'youthreport2_token',
+    'limesurvey_ssaga_part_1_youth': 'lssaga1_youth_token',
+    'mri_report': 'mrireport_token',
+    'participant_last_use_summary': 'plus_token',
+    'sleep_study_evening_questionnaire': 'sleepeve_token',
+    'sleep_study_presleep_questionnaire': 'sleeppre_token',
+    'sleep_study_morning_questionnaire': 'sleepmor_token',
+}
+
+# {Selfreport Var}: {Imported from Laptops Var}
+#
+# Maps Redcap-specific names onto the names previously established by the
+# LimeSurvey imports (see rename_columns).
+IMPORT_RENAMES = {
+    # --- Youth Report 2 / pre-YR2 (pre-existing) ---
+    'youthreport2_sbq20_0': 'youthreport2_sbq20',
+    'youthreport2_sbq22_0': 'youthreport2_sbq22',
+    'youthreport2_measures_2': 'youthreport2_measures_all',
+    'youthreport2_measures_shq': 'youthreport2_measures_1',
+    'youthreport2_measures_aswhs': 'youthreport2_measures_2',
+    'youthreport2_measures_psqi': 'youthreport2_measures_3',
+    'youthreport2_measures_casq': 'youthreport2_measures_4',
+    'youthreport2_measures_scsm': 'youthreport2_measures_5',
+    # 'youthreport2_measures_': 'youthreport2_measures_6',
+    'youthreport2_measures_sise': 'youthreport2_measures_7',
+    'youthreport2_measures_upps': 'youthreport2_measures_8',
+    'youthreport2_measures_leaq': 'youthreport2_measures_9',
+    'youthreport2_measures_hss': 'youthreport2_measures_10',
+    'youthreport2_measures_ssq': 'youthreport2_measures_11',
+    'youthreport2_measures_pgd': 'youthreport2_measures_12',
+    'youthreport2_measures_prr': 'youthreport2_measures_13',
+    'youthreport2_measures_sbq': 'youthreport2_measures_14',
+    'youthreport2_measures_dtcq': 'youthreport2_measures_15',
+    'youthreport2_measures_aay': 'youthreport2_measures_16',
+    'youthreport2_measures_pwmkcr': 'youthreport2_measures_17',
+    'youthreport2_measures_pm': 'youthreport2_measures_18',
+    'youthreport2_measures_aeq': 'youthreport2_measures_19',
+    'youthreport2_measures_maaq': 'youthreport2_measures_20',
+    'youthreport2_measures_rsq': 'youthreport2_measures_21',
+    'youthreport2_measures_tipi': 'youthreport2_measures_22',
+    'youthreport2_measures_dhr': 'youthreport2_measures_23',
+    'youthreport2_measures_brief': 'youthreport2_measures_24',
+    'youthreport2_measures_ctq': 'youthreport2_measures_25',
+    'youthreport2_measures_yei2': 'youthreport2_measures_26',
+    'youthreport2_measures_sogi': 'youthreport2_measures_27',
+    'youthreport2_measures_pss': 'youthreport2_measures_28',
+    'youthreport2_measures_ypa': 'youthreport2_measures_29',
+    'youthreport2_measures_chks': 'youthreport2_measures_30',
+    'youthreport2_measures_ptm': 'youthreport2_measures_31',
+    'youthreport2_measures_ula': 'youthreport2_measures_32',
+    'youthreport2_measures_aces': 'youthreport2_measures_33',
+    'youthreport2_measures_pmi': 'youthreport2_measures_34',
+    'youthreport2_measures_rpir': 'youthreport2_measures_35',
+    'youthreport2_measures_aeas': 'youthreport2_measures_36',
+    'youthreport2_measures_acc': 'youthreport2_measures_37',
+    'youth_report_2_timestamp': 'youthreport2_completed',
+
+    # --- Youth Report 1: first CDDR block was rebuilt as *_v2 in Redcap ---
+    **{f'youthreport1_cddr{n}_v2': f'youthreport1_cddr{n}'
+       for n in ['1', '2', '3', '4b', '5', '6', '7', '7a', '8',
+                 '9', '10', '11', '12', '13']},
+    'youthreport1_ydi9b': 'youthreport1_ygi9b',
+    'youth_report_1_timestamp': 'youthreport1_completed',
+
+    # --- SSAGA part 1 (youth) ---
+    # demographics that sit in the Self-Report youth_report_1 instrument
+    'lssaga1_dm5c': 'lssaga1_youth_dm5c',
+    'lssaga1_dm16': 'lssaga1_youth_dm16',
+    'lssaga1_youth_dm5b_state_v2': 'lssaga1_youth_dm5b_state',
+    # apparent typos in Self-Report variable names
+    'lssaga1_youth_m1h3_mh3_1': 'lssaga1_youth_mh3_mh3_1',
+    'lssaga1_youth_mh6aspecify2': 'lssaga1_youth_mh6aspecify2_2',
+    'limesurvey_ssaga_part1_youth_timestamp': 'lssaga1_youth_completed',
+
+    # --- MRI report / PLUS ---
+    'mri_report_timestamp': 'mrireport_completed',
+    'participant_last_use_summary_plusnp_timestamp': 'plus_completed',
+
+    # --- Sleep study ---
+    'sleepeve_night': 'sleepeve_night_sq001',
+    'sleeppre_night': 'sleeppre_night_sq001',
+    'sleepmor_night': 'sleepmor_night_sq001',
+    'sleep_study_evening_questionnaire_timestamp': 'sleepeve_completed',
+    'sleep_study_presleep_questionnaire_timestamp': 'sleeppre_completed',
+    'sleep_study_morning_questionnaire_timestamp': 'sleepmor_completed',
+}
+
+# 0/1 or 1/2 coded Self-Report fields whose Import counterparts hold Y/N
+BINARY_TO_YN_VARS = [
+    'plus_np_set5_nplu9av2', 'plus_np_set5_nplu11av2',
+    'mrireport_mri_set5_mrilu9av2', 'mrireport_mri_set5_mrilu11av2',
+    'sleepeve_night_sq001', 'sleeppre_night_sq001', 'sleepmor_night_sq001',
+]
+
 
 def main():
     """
@@ -37,6 +180,10 @@ def main():
     
     data = load_data(self_report_api, args.date_begin, args.all, args.record_id,args.verbose)
 
+    # 0b. Before any renaming: which Self-Report instruments each record has
+    #     a response for (drives Import form status and token fan-out)
+    responded = instrument_responses(data, self_report_api)
+
     # 1. Address RPIR
     data = coalesce_rpir_fields(data)
 
@@ -46,12 +193,15 @@ def main():
     # 3. Translate binary vars (0,1) to text (Y,N)
     data = convert_bin_vars(data)
 
-    # 3. Drop the auxiliary columns not available in Import records
+    # 3b. Recover derived Y/N gate fields exactly as lime2csv did
+    data = recover_yn_fields(data, responded)
+
+    # 4. Drop the auxiliary columns not available in Import records
     upload = drop_columns_absent_from_target(data, import_api, args.verbose)
 
-    # 4. Set completion fields
-    upload = set_completion_fields(upload)
-    
+    # 5. Set completion fields (and survey tokens) per Import form
+    upload = set_completion_fields(upload, responded, data, import_api)
+
 
     # 5. Write out data
     written_files = write_records(upload,
@@ -168,15 +318,11 @@ def load_data(
     """
     # TODO: Limit to a single subject?
 
-    selfrep_forms = ['pre_youth_report_2', 'youth_report_2', 'mri_report', 
-                     'participant_last_use_summary_plusnp',
-                     'fitbit_intake_form']
-
     _load_data = partial(
         api.export_records,
         export_data_access_groups=True,
         export_survey_fields=True,
-        forms=selfrep_forms,
+        forms=SELFREP_FORMS,
         format_type='df',
         df_kwargs=dict(dtype=str)
     )
@@ -217,17 +363,8 @@ def load_data(
                 "transmitted."
             )
         days_since_start = (datetime.now() - dates).dt.days
-        form_status_vars = [
-            'youth_report_2_complete',
-            'annual_interview_youth_report_1_complete',
-            'critical_item_report_complete',
-            'fitbit_intake_form_complete',
-            'mri_report_complete',
-            'participant_last_use_summary_plusnp_complete',
-            'sleep_study_evening_questionnaire_complete',
-            'sleep_study_presleep_questionnaire_complete',
-            'sleep_study_morning_questionnaire_complete'
-        ]
+        form_status_vars = [f'{form}_complete' for form in SELFREP_FORMS
+                            if form not in ROUTING_FORMS]
 
         # Determine if each row should be selected
         def is_useful(row, age):
@@ -340,56 +477,13 @@ def rename_columns(data: pd.DataFrame) -> pd.DataFrame:
     they were single-shot truefalse fields.
 
     Additionally, we rename the survey-specific Redcap fields to map onto
-    previously established LimeSurvey metadata.
+    previously established LimeSurvey metadata (see IMPORT_RENAMES).
 
-    {Imported from Laptops Var}: {Selfreport Var}
+    redcap_survey_identifier is left as-is here; set_completion_fields copies
+    it into the token field of each Import form that has a response.
     """
     data.rename(columns=lambda x: re.sub('___', '_', x), inplace=True)
-    data.rename(columns={
-        'youthreport2_sbq20_0': 'youthreport2_sbq20',
-        'youthreport2_sbq22_0': 'youthreport2_sbq22',
-        'youthreport2_measures_2': 'youthreport2_measures_all',
-        'youthreport2_measures_shq': 'youthreport2_measures_1',
-        'youthreport2_measures_aswhs': 'youthreport2_measures_2',
-        'youthreport2_measures_psqi': 'youthreport2_measures_3',
-        'youthreport2_measures_casq': 'youthreport2_measures_4',
-        'youthreport2_measures_scsm': 'youthreport2_measures_5',
-        # 'youthreport2_measures_': 'youthreport2_measures_6',
-        'youthreport2_measures_sise': 'youthreport2_measures_7',
-        'youthreport2_measures_upps': 'youthreport2_measures_8',
-        'youthreport2_measures_leaq': 'youthreport2_measures_9',
-        'youthreport2_measures_hss': 'youthreport2_measures_10',
-        'youthreport2_measures_ssq': 'youthreport2_measures_11',
-        'youthreport2_measures_pgd': 'youthreport2_measures_12',
-        'youthreport2_measures_prr': 'youthreport2_measures_13',
-        'youthreport2_measures_sbq': 'youthreport2_measures_14',
-        'youthreport2_measures_dtcq': 'youthreport2_measures_15',
-        'youthreport2_measures_aay': 'youthreport2_measures_16',
-        'youthreport2_measures_pwmkcr': 'youthreport2_measures_17',
-        'youthreport2_measures_pm': 'youthreport2_measures_18',
-        'youthreport2_measures_aeq': 'youthreport2_measures_19',
-        'youthreport2_measures_maaq': 'youthreport2_measures_20',
-        'youthreport2_measures_rsq': 'youthreport2_measures_21',
-        'youthreport2_measures_tipi': 'youthreport2_measures_22',
-        'youthreport2_measures_dhr': 'youthreport2_measures_23',
-        'youthreport2_measures_brief': 'youthreport2_measures_24',
-        'youthreport2_measures_ctq': 'youthreport2_measures_25',
-        'youthreport2_measures_yei2': 'youthreport2_measures_26',
-        'youthreport2_measures_sogi': 'youthreport2_measures_27',
-        'youthreport2_measures_pss': 'youthreport2_measures_28',
-        'youthreport2_measures_ypa': 'youthreport2_measures_29',
-        'youthreport2_measures_chks': 'youthreport2_measures_30',
-        'youthreport2_measures_ptm': 'youthreport2_measures_31',
-        'youthreport2_measures_ula': 'youthreport2_measures_32',
-        'youthreport2_measures_aces': 'youthreport2_measures_33',
-        'youthreport2_measures_pmi': 'youthreport2_measures_34',
-        'youthreport2_measures_rpir': 'youthreport2_measures_35',
-        'youthreport2_measures_aeas': 'youthreport2_measures_36',
-        'youthreport2_measures_acc': 'youthreport2_measures_37',
-        'redcap_survey_identifier': 'youthreport2_token',
-        'youth_report_2_timestamp': 'youthreport2_completed',
-        'participant_last_use_summary_complete': 'participant_last_use_summary_plusnp_complete',
-    }, inplace=True)
+    data.rename(columns=IMPORT_RENAMES, inplace=True)
 
     return data
 
@@ -407,15 +501,70 @@ def convert_bin_vars(data):
     """
     Convert binary (0, 1) variables to text based (N, Y).
     This is to match expected data format by the Imported from Laptops Project
+
+    Applied per record (previously the first record's value was broadcast to
+    every record in the batch).
     """
+    for var in BINARY_TO_YN_VARS:
+        if var in data.columns:
+            data[var] = data[var].map(
+                lambda v: map_yn_to_binary(v) if pd.notna(v) else v)
 
-    vars_to_convert = ['plus_np_set5_nplu9av2', 'plus_np_set5_nplu11av2',
-                       'mrireport_mri_set5_mrilu9av2', 'mrireport_mri_set5_mrilu11av2']
+    return data
 
-    for var in vars_to_convert:
-        if data[var].any():
-            data[var] = map_yn_to_binary(data[var].values[0])
-        
+
+def instrument_responses(data: pd.DataFrame, api: rc.Project) -> pd.DataFrame:
+    """
+    For each record (indexed by record_id) and each exported Self-Report
+    instrument, True if the instrument has a response: its status is
+    Complete, or any of its own fields holds a value.
+
+    Must run before renaming, while columns still carry Self-Report names.
+    """
+    form_fields = {}
+    for f in api.metadata:
+        form_fields.setdefault(f['form_name'], set()).add(f['field_name'])
+
+    indexed = data.set_index('record_id', drop=False)
+    responded = pd.DataFrame(index=indexed.index)
+    for form in SELFREP_FORMS:
+        own = form_fields.get(form, set()) - {'record_id'}
+        cols = [c for c in indexed.columns
+                if c in own or c.split('___')[0] in own]
+        has_value = (indexed[cols].notna().any(axis=1) if cols
+                     else pd.Series(False, index=indexed.index))
+        status = indexed.get(f'{form}_complete',
+                             pd.Series(None, index=indexed.index))
+        responded[form] = has_value | (status.astype(str) == '2')
+    return responded
+
+
+def recover_yn_fields(data: pd.DataFrame,
+                      responded: pd.DataFrame) -> pd.DataFrame:
+    """
+    Apply lime2csv's Y/N recovery (recover_yn_variables) to records that
+    have a Youth Report 1 response, so derived gate items such as
+    youthreport1_cddr1 / cddr7a are filled the same way as before.
+    """
+    prefix = 'youthreport1'
+    needed = set()
+    for d in (recyn.recovery_full_dict.get(prefix, {}),
+              recyn.recovery_yesonly_dict.get(prefix, {})):
+        for target, deps in d.items():
+            needed.add(target)
+            needed.update(deps)
+    missing = sorted(needed - set(data.columns))
+    data = data.astype(object)
+    if missing:
+        data = pd.concat([data, pd.DataFrame(float('nan'), index=data.index,
+                                             columns=missing, dtype=object)],
+                         axis=1)
+
+    yr1 = responded[IMPORT_FORM_SOURCES['youth_report_1']].any(axis=1)
+    rows = data['record_id'].map(yr1).fillna(False).astype(bool)
+    if rows.any():
+        data.loc[rows] = data.loc[rows].apply(
+            recyn.recover, axis=1, form_prefix=prefix)
     return data
 
 
@@ -445,43 +594,39 @@ def drop_columns_absent_from_target(
     return upload
 
 
-def set_completion_fields(upload):
+def set_completion_fields(upload: pd.DataFrame,
+                          responded: pd.DataFrame,
+                          data: pd.DataFrame,
+                          target_api: rc.Project) -> pd.DataFrame:
     """
-    For each form (other than youth report 2), check that the form is 
-    non-empty prior to setting it's completion status.
-    If the form is empty, leave the status as empty so it isn't created in imports project.
+    Set each Import form's status to 1 (Unverified) for records where any of
+    its source Self-Report instruments (IMPORT_FORM_SOURCES) has a response,
+    and copy redcap_survey_identifier into that form's token field.
+
+    Self-Report statuses are never passed through: a form without a response
+    gets no status, so it is not created in the Import project.
     """
-    field_to_form_map = {
-        'youthreport1': 'youth_report_1b_complete', 
-        'youthreport2': 'youth_report_2_complete',
-        'fitbit': 'fitbit_intake_form_complete',
-        'mrireport': 'mri_report_complete',
-        'plus': 'participant_last_use_summary_complete'
-    }
-    
-    # break it up by forms to see if form is empty (init w/ 1 to force form population)
-    non_empty_count = {
-        'mrireport': 0,
-        'youthreport1': 0,
-        'youthreport2': 1,
-        'plus': 0,
-        'fitbit': 0,
-    }
-    
-    # if a value in the form is non-empty, add to non-empty count for form
-    for field in upload:
-        form_name = upload[field].name.split('_')[0]
-        field_val = upload[field].values[0]
-        if form_name in non_empty_count.keys() and pd.notna(field_val):
-            non_empty_count[form_name] += 1
-        
-    for form in non_empty_count.keys():
-        if non_empty_count[form] > 0:
-            # set completion field
-            if field_to_form_map[form] not in upload.columns:
-                upload = pd.concat([upload, pd.DataFrame({field_to_form_map[form]:'1'}, index=upload.index)], axis=1)
-            else:
-                upload[field_to_form_map[form]] = '1'
+    upload = upload.drop(
+        columns=[c for c in upload.columns if c.endswith('_complete')])
+    responded = responded.reindex(upload.index).fillna(False)
+
+    token = None
+    if 'redcap_survey_identifier' in data.columns:
+        token = (data.drop_duplicates('record_id')
+                     .set_index('record_id')['redcap_survey_identifier']
+                     .reindex(upload.index))
+
+    import_forms = {f['form_name'] for f in target_api.metadata}
+    import_fields = set(target_api.field_names)
+    for import_form, sources in IMPORT_FORM_SOURCES.items():
+        if import_form not in import_forms:
+            continue
+        has_response = responded[sources].any(axis=1)
+        upload[f'{import_form}_complete'] = (
+            has_response.map({True: '1', False: None}))
+        token_field = IMPORT_FORM_TOKEN.get(import_form)
+        if token is not None and token_field in import_fields:
+            upload[token_field] = token.where(has_response)
 
     return upload
 
@@ -504,9 +649,14 @@ def write_records(
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f'{row["record_id"]}.csv'
 
-        if not out_path.exists() or overwrite:
-            out = pd.DataFrame(row).transpose()
-            out.to_csv(out_path, index=False, quoting=csv.QUOTE_ALL)
+        out = pd.DataFrame(row).transpose()
+        new_text = out.to_csv(index=False, quoting=csv.QUOTE_ALL)
+        # Rewrite when the content changed (e.g. a form completed after the
+        # record was first transmitted), not only when the file is new.
+        # csv2redcap protects Import forms already marked Complete.
+        if (overwrite or not out_path.exists()
+                or out_path.read_text() != new_text):
+            out_path.write_text(new_text)
             if verbose:
                 print(f"Written out: {out_path}")
             written_files.append(out_path)
@@ -520,34 +670,48 @@ def write_records(
 def feed_to_csv2redcap(
     files: List[Path],
     verbose: bool,
-    post_to_github: bool
-) -> subprocess.CompletedProcess:
+    post_to_github: bool,
+    batch_size: int = 200
+) -> List[subprocess.CompletedProcess]:
     """
     Invoke csv2redcap with the list of newly written files.
+
+    Files are written to {output_dir}/{dag}/self_report/, so the DAG is passed
+    explicitly per folder instead of being guessed from a *_site column
+    (which, with many forms per record, is often an empty one). Records with
+    no DAG ('none') fall back to --use-file-dag.
     """
     if files == [] :
         return "feed_to_csv2redcap:files is empty - nothing to upload!"
-    
+
     additional_args: List[str] = []
     if verbose:
         additional_args.append('-v')
     if post_to_github:
         additional_args.append('-p')
     # TODO: Get based on relative position to current file
-    # Import csv files to import_project 
+    # Import csv files to import_project
     cmd_dir = "/sibis-software/ncanda-data-integration/scripts/import/laptops"
-    cmd = [
-        cmd_dir + "/csv2redcap",
-        "--project", "import_laptops",
-        "--use-file-dag"
-    ] + additional_args + files
 
-    process = subprocess.run(cmd,
-                             stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE,
-                             universal_newlines=True)
+    by_dag = {}
+    for f in files:
+        by_dag.setdefault(Path(f).parent.parent.name, []).append(str(f))
 
-    return process
+    processes = []
+    for dag, dag_files in by_dag.items():
+        dag_args = (["--use-file-dag"] if dag == 'none'
+                    else ["--data-access-group", dag])
+        for i in range(0, len(dag_files), batch_size):
+            cmd = [
+                cmd_dir + "/csv2redcap",
+                "--project", "import_laptops",
+            ] + dag_args + additional_args + dag_files[i:i + batch_size]
+            processes.append(subprocess.run(cmd,
+                                            stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE,
+                                            universal_newlines=True))
+
+    return processes
 
 
 if __name__ == '__main__':
