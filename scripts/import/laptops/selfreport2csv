@@ -148,10 +148,7 @@ IMPORT_RENAMES = {
     'mri_report_timestamp': 'mrireport_completed',
     'participant_last_use_summary_plusnp_timestamp': 'plus_completed',
 
-    # --- Sleep study ---
-    'sleepeve_night': 'sleepeve_night_sq001',
-    'sleeppre_night': 'sleeppre_night_sq001',
-    'sleepmor_night': 'sleepmor_night_sq001',
+    # --- Sleep study --- (sleep*_night is split in recode_values)
     'sleep_study_evening_questionnaire_timestamp': 'sleepeve_completed',
     'sleep_study_presleep_questionnaire_timestamp': 'sleeppre_completed',
     'sleep_study_morning_questionnaire_timestamp': 'sleepmor_completed',
@@ -161,8 +158,14 @@ IMPORT_RENAMES = {
 BINARY_TO_YN_VARS = [
     'plus_np_set5_nplu9av2', 'plus_np_set5_nplu11av2',
     'mrireport_mri_set5_mrilu9av2', 'mrireport_mri_set5_mrilu11av2',
-    'sleepeve_night_sq001', 'sleeppre_night_sq001', 'sleepmor_night_sq001',
 ]
+
+# Redcap single-choice (SQ001/SQ002) that LimeSurvey stored as one Y/blank
+# field per subquestion
+SLEEP_NIGHT_PREFIXES = ['sleepeve', 'sleeppre', 'sleepmor']
+
+# Redcap dropdown whose LimeSurvey counterpart stored the state abbreviation
+STATE_FIELD = ('lssaga1_youth_dm5b_state_v2', 'lssaga1_youth_dm5b_state')
 
 
 def main():
@@ -192,6 +195,9 @@ def main():
 
     # 3. Translate binary vars (0,1) to text (Y,N)
     data = convert_bin_vars(data)
+
+    # 3a. Recode Redcap choice codes LimeSurvey stored differently
+    data = recode_values(data, self_report_api)
 
     # 3b. Recover derived Y/N gate fields exactly as lime2csv did
     data = recover_yn_fields(data, responded)
@@ -509,6 +515,44 @@ def convert_bin_vars(data):
         if var in data.columns:
             data[var] = data[var].map(
                 lambda v: map_yn_to_binary(v) if pd.notna(v) else v)
+
+    return data
+
+
+def recode_values(data: pd.DataFrame, api: rc.Project) -> pd.DataFrame:
+    """
+    Recode Redcap choice codes to the values LimeSurvey stored in Import.
+
+    - SSAGA state of residence: Redcap dropdown code -> two-letter
+      abbreviation taken from the choice label, e.g. "5, California (CA)" ->
+      "CA". Choices without an abbreviation keep their label text.
+    - Sleep study night: Redcap radio SQ001/SQ002 -> LimeSurvey's
+      sleep*_night_sq001 / _sq002, "Y" for the chosen night, blank otherwise.
+    """
+    meta = {f['field_name']: f for f in api.metadata}
+
+    src_name, dst = STATE_FIELD
+    if src_name in meta and dst in data.columns:
+        lookup = {}
+        choices = meta[src_name].get('select_choices_or_calculations') or ''
+        for choice in choices.split('|'):
+            code, _, label = choice.partition(',')
+            label = re.sub(r'<[^>]+>', '', label).strip()
+            abbrev = re.search(r'\(([A-Z]{2})\)$', label)
+            lookup[code.strip()] = abbrev.group(1) if abbrev else label
+        data[dst] = data[dst].map(
+            lambda v: lookup.get(str(v).strip(), v) if pd.notna(v) else v)
+
+    for prefix in SLEEP_NIGHT_PREFIXES:
+        src = f'{prefix}_night'
+        if src not in data.columns:
+            continue
+        chosen = data[src].map(
+            lambda v: str(v).strip().upper() if pd.notna(v) else None)
+        for sq in ('SQ001', 'SQ002'):
+            data[f'{prefix}_night_{sq.lower()}'] = chosen.map(
+                lambda v, sq=sq: 'Y' if v == sq else None)
+        data = data.drop(columns=[src])
 
     return data
 

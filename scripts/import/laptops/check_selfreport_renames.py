@@ -75,6 +75,8 @@ def main():
                 flag = "  <-- type differs from Data Entry"
         elif s_coded:
             flag = "  <-- coded in Self-Report; check what LimeSurvey stored in Import"
+        if src == getattr(sr2csv, "STATE_FIELD", (None,))[0]:
+            flag = "  (codes recoded to state abbreviations by recode_values)"
         print(f"{src} -> {dst}{flag}")
         print(f"    self-report: {s}")
         print(f"    import:      {i}")
