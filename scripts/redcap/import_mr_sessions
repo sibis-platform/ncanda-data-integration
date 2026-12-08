@@ -15,6 +15,7 @@ import ast
 import sys
 import time
 import hashlib
+import html
 import datetime
 import argparse
 import operator
@@ -462,11 +463,38 @@ def get_alcpic_uris(xnat_eid_list, redcap_key_str, xnat_pid, match_eid=None):
 #
 # Get the scanner software version from the DICOM headers via XNAT's
 # dicomdump service. Tag (0018,1020) "Software Versions" holds e.g.
-# "syngo MR E11" (Siemens) or "27\LX\MR Software release:DV26.0_R03" (GE).
+# "29\LX\DV29.1_R02_2131.a" (GE) or "syngo MR E11" (Siemens).
+# Siemens only reports the software line there, so for Siemens we also pull
+# the patch level from the MrPhoenixProtocol in the series CSA header
+# (0029,1020), e.g. "syngo MR E11\N4_VE11C_LATEST_20160120".
 # If scan is None, XNAT dumps an arbitrary file from the session, which is
 # fine since the software version is the same for every series in a session.
 #
 SOFTWARE_VERSIONS_TAG = '00181020'
+SIEMENS_CSA_SERIES_TAG = '00291020'
+
+def dicomdump_rows(xnat, src, field=None):
+    query = {'src': src}
+    if field:
+        query['field'] = field
+    dump = xnat.client.get_json('/data/services/dicomdump', query=query)
+    if isinstance(dump, dict):
+        return dump.get('ResultSet', {}).get('Result', []) or []
+    return []
+
+def get_siemens_baseline(rows):
+    # XNAT HTML-escapes the protocol text (&quot; etc.), so unescape first.
+    # tMeasuredBaselineString is the software the scan ran on;
+    # tBaselineString (the protocol's baseline) is the fallback.
+    for key in ('tMeasuredBaselineString', 'tBaselineString'):
+        for row in rows:
+            value = str(row.get('value') or '')
+            if key not in value:
+                continue
+            match = re.search(key + r'\s*=\s*"+([^"]+)"', html.unescape(value))
+            if match and match.group(1).strip():
+                return match.group(1).strip()
+    return ''
 
 def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, verbose=False):
     try:
@@ -476,8 +504,7 @@ def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, ver
         if scan:
             src += '/scans/{}'.format(scan)
 
-        dump = xnat.client.get_json('/data/services/dicomdump',
-                                    query={'src': src, 'field': SOFTWARE_VERSIONS_TAG})
+        rows = dicomdump_rows(xnat, src, SOFTWARE_VERSIONS_TAG)
     except Exception as err_msg:
         slog.info(str(redcap_visit_id) + "-" + hashlib.sha1(str(eid).encode()).hexdigest()[0:6],
                   "WARNING: could not read software version from DICOM header",
@@ -487,19 +514,36 @@ def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, ver
                   err_msg=str(err_msg))
         return ''
 
-    rows = []
-    if isinstance(dump, dict):
-        rows = dump.get('ResultSet', {}).get('Result', []) or []
-
+    version = ''
     for row in rows:
         # tag1 comes back as "(0018,1020)"
         tag = re.sub(r'[^0-9A-Fa-f]', '', str(row.get('tag1', '')))
         if tag.upper() == SOFTWARE_VERSIONS_TAG:
-            return str(row.get('value') or '').strip()
+            version = str(row.get('value') or '').strip()
+            break
 
-    if verbose:
-        print("INFO: no Software Versions (0018,1020) tag found for", eid, scan)
-    return ''
+    if not version:
+        if verbose:
+            print("INFO: no Software Versions (0018,1020) tag found for", eid, scan)
+        return ''
+
+    # Siemens: add the patch level from the CSA header. Not fatal if missing.
+    if version.lower().startswith('syngo'):
+        baseline = ''
+        try:
+            baseline = get_siemens_baseline(dicomdump_rows(xnat, src, SIEMENS_CSA_SERIES_TAG))
+            if not baseline:
+                # in case XNAT's field filter skips private tags
+                baseline = get_siemens_baseline(dicomdump_rows(xnat, src))
+        except Exception as err_msg:
+            if verbose:
+                print("INFO: could not read Siemens baseline for", eid, scan, err_msg)
+        if baseline and baseline not in version:
+            version = version + '\\' + baseline
+        elif not baseline and verbose:
+            print("INFO: no Siemens baseline string found for", eid, scan)
+
+    return version
 
 
 #
