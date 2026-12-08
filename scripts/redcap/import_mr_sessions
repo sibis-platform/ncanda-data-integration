@@ -460,6 +460,49 @@ def get_alcpic_uris(xnat_eid_list, redcap_key_str, xnat_pid, match_eid=None):
     return " ".join(tok for _, _, tok in hits)
 
 #
+# Get the scanner software version from the DICOM headers via XNAT's
+# dicomdump service. Tag (0018,1020) "Software Versions" holds e.g.
+# "syngo MR E11" (Siemens) or "27\LX\MR Software release:DV26.0_R03" (GE).
+# If scan is None, XNAT dumps an arbitrary file from the session, which is
+# fine since the software version is the same for every series in a session.
+#
+SOFTWARE_VERSIONS_TAG = '00181020'
+
+def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, verbose=False):
+    try:
+        experiment = xnat.select.experiments[eid]
+        src = '/archive/projects/{}/subjects/{}/experiments/{}'.format(
+            experiment.project, experiment.subject_id, eid)
+        if scan:
+            src += '/scans/{}'.format(scan)
+
+        dump = xnat.client.get_json('/data/services/dicomdump',
+                                    query={'src': src, 'field': SOFTWARE_VERSIONS_TAG})
+    except Exception as err_msg:
+        slog.info(str(redcap_visit_id) + "-" + hashlib.sha1(str(eid).encode()).hexdigest()[0:6],
+                  "WARNING: could not read software version from DICOM header",
+                  info="dicomdump request to XNAT failed. Software version left empty; rerun script for subject and visit.",
+                  xnat_eid=eid,
+                  scan=str(scan),
+                  err_msg=str(err_msg))
+        return ''
+
+    rows = []
+    if isinstance(dump, dict):
+        rows = dump.get('ResultSet', {}).get('Result', []) or []
+
+    for row in rows:
+        # tag1 comes back as "(0018,1020)"
+        tag = re.sub(r'[^0-9A-Fa-f]', '', str(row.get('tag1', '')))
+        if tag.upper() == SOFTWARE_VERSIONS_TAG:
+            return str(row.get('value') or '').strip()
+
+    if verbose:
+        print("INFO: no Software Versions (0018,1020) tag found for", eid, scan)
+    return ''
+
+
+#
 # Get data from XNAT for one subject/visit date
 #
 #  Returned result is a dictionary of keys and values to enter into the REDCap record for this subject/visit
@@ -510,6 +553,7 @@ def get_xnat_data(session,red2cas, redcap_key, xnat, xnat_sid, xnat_pid, pipe_id
     result['mri_series_taskfmri_alcpic_scan'] = ''
     result['mri_series_taskfmri_alcpic_eprime'] = ''
     result['mri_scanner'] = ''
+    result['mri_scanner_software'] = ''
     result['mri_site'] = ''
 
     # First, see if this subject is in the XNAT database and has a scan session
@@ -652,6 +696,14 @@ def get_xnat_data(session,red2cas, redcap_key, xnat, xnat_sid, xnat_pid, pipe_id
     # Make sure sessions are from the same experiment 
     struct_eid = get_eid_from_scan_list(scans_by_type,'t2fse')
     result['mri_series_t1'] = encode_session_and_scan(scans_by_type, ['t1spgr', 'mprage'],struct_eid)
+
+    # Scanner software version from the DICOM header of the T1 series
+    # (falls back to the first session if there is no usable T1)
+    if result['mri_series_t1']:
+        (sw_eid, sw_scan) = result['mri_series_t1'].split('/', 1)
+    else:
+        (sw_eid, sw_scan) = (first_eid, None)
+    result['mri_scanner_software'] = get_scanner_software_version(xnat, sw_eid, sw_scan, redcap_visit_id, verbose)
 
     # Get fieldmap series for the DTI and the rs-fMRI scans
     if 'dti60b1000' in list(scans_by_type.keys()) and 'dti6b500pepolar' in list(scans_by_type.keys()) :

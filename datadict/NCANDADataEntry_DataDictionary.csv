@@ -3546,6 +3546,7 @@ mri_series_rsfmri_fieldmap,mr_session_report,,text,"Fieldmap series for resting-
 mri_eid_spiral_stroop,mr_session_report,,text,"XNAT Experiment ID / resource ID / file name for Stroop task fMRI (spiral acquisition)",,,,,,,"[mri_missing]<> '1'",,,,,,
 mri_eid_spiral_rest,mr_session_report,,text,"XNAT Experiment ID / resource ID / file name for resting-state fMRI (spiral acquisition)",,,,,,,"[mri_missing]<> '1'",,,,,,
 mri_scanner,mr_session_report,,text,"MRI Scanner",,"Scanner model that the session was acquired on",,,,,"[mri_missing]<> '1'",,,,,,
+mri_scanner_software,mr_session_report,,text,"MRI Scanner Software Version",,"Software Versions (DICOM 0018,1020) of the T1 series, filled in by import_mr_sessions",,,,,"[mri_missing]<> '1'",,,,,,
 mri_datetodvd,mr_session_report,Reading,text,"Date to DVD",,"Date written to DVD for reading",,,,,"[mri_missing]<> '1'",,,,,,
 mri_findingsdate,mr_session_report,,text,"Findings Date",,"Date findings were returned",,,,,"[mri_missing]<> '1'",,,,,,
 mri_findings,mr_session_report,,text,"Findings Summary",,,,,,,"[mri_missing]<> '1'",,,,,,
