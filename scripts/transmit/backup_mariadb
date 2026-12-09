@@ -6,8 +6,6 @@ backup_lock=/fs/storage/ncanda_redcap_backup.lock
 retain_local_copy=${1:-1}
 skip_existing=${1:-0}
 backup_db_file_glob="redcap_mariadb_backup-*.sql.gz"
-backup_event_table_file_glob="redcap_log_event-export-*.csv.gz"
-backup_view_table_file_glob="redcap_log_view-export-*.csv.gz"
 mariadb_subdir=redcap-mariadb
 aes_extension=".aes"
 #aes_backup_file_glob="${backup_db_file_glob}${aes_extension}"
@@ -83,5 +81,3 @@ function backup_and_rotate() {
 }
 
 backup_and_rotate "${backup_src}/${backup_db_file_glob}"
-backup_and_rotate "${backup_src}/${backup_event_table_file_glob}"
-backup_and_rotate "${backup_src}/${backup_view_table_file_glob}"
