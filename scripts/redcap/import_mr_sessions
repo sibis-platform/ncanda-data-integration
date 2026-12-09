@@ -519,7 +519,8 @@ def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, ver
         # tag1 comes back as "(0018,1020)"
         tag = re.sub(r'[^0-9A-Fa-f]', '', str(row.get('tag1', '')))
         if tag.upper() == SOFTWARE_VERSIONS_TAG:
-            version = str(row.get('value') or '').strip()
+            # older GE releases write 'MR Software release:' before the release name
+            version = re.sub(r'MR Software release:\s*', '', str(row.get('value') or ''), flags=re.IGNORECASE).strip()
             break
 
     if not version:
