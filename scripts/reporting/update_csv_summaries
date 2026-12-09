@@ -21,6 +21,7 @@ if [ $# -lt 2 ]; then
   echo "0 or 1 = structural summaries are created (1) or not (0) - default they are created" 
   echo "0 or 1 = diffusion summaries are created (1) or not (0) - default they are created" 
   echo "0 or 1 = restingstate summaries are created (1) or not (0) - default they are created"
+  echo "0 or 1 = alcpic summaries are created (1) or not (0) - default they are created"
   echo "form   = only update one specific redcap form (e.g. demographics)"
   exit 1
 fi
@@ -42,7 +43,7 @@ redcapFlag=$3
 if [ "$redcapFlag" == "" ]; then
     redcapFlag=1
 fi 
-redcapForm=$7
+redcapForm=$8
 
 structuralFlag=$4
 if [ "$structuralFlag" == "" ]; then
@@ -62,6 +63,11 @@ restingstateFlag=$6
 if [ "$restingstateFlag" == "" ]; then
     restingstateFlag=1
 fi 
+
+alcpicFlag=$7
+if [ "$alcpicFlag" == "" ]; then
+    alcpicFlag=1
+fi
 
 scriptDir=$PWD
 pushd ${srcdir} > /dev/null
@@ -397,6 +403,40 @@ if [ "$restingstateFlag" == "1" ]; then
   [ -d ${dstdir}/restingstate ] && rm -rf ${dstdir}/restingstate 
   mv ${dstdir}/restingstate_ ${dstdir}/restingstate
 fi 
+
+#
+# alcpic (task fMRI) measures
+# Every csv under <visit>/alcpic/measures/ (including subdirectories such as
+# sri24_epi/gppi_smoothed/) is concatenated across visits of both arms into
+# ${dstdir}/alcpic/<file name>.csv, i.e. the summary directory is flat.
+#
+if [ "$alcpicFlag" == "1" ]; then
+  # echo "Run ALCPIC Reports"
+  alcDIR=${dstdir}/alcpic_
+  [ -d ${alcDIR} ] && rm -rf ${alcDIR}
+
+  # csv paths relative to alcpic/measures, e.g. sri24_epi/gppi_smoothed/x.csv
+  relList=$(find ${PATTERN}*/*/*/alcpic/measures -type f -name '*.csv' 2>/dev/null \
+            | sed 's|^[^/]*/[^/]*/[^/]*/alcpic/measures/||' | LC_ALL=C sort -u)
+
+  # flattening must not map two different paths onto the same summary file
+  dupNames=$(for rel in ${relList}; do basename ${rel}; done | LC_ALL=C sort | uniq -d)
+
+  if [ "$relList" == "" ]; then
+    echo "INFO:No alcpic measures found - skipping alcpic summaries!"
+  elif [ "$dupNames" != "" ]; then
+    echo "ERROR:update_csv_summaries:alcpic:file name used in more than one measures subdirectory, skipping alcpic summaries:" ${dupNames}
+  else
+    mkdir -p ${alcDIR}
+    for rel in ${relList}; do
+      files=$(ls -1 ${PATTERN}*/*/*/alcpic/measures/${rel} 2>/dev/null | LC_ALL=C sort -t/ -k1,1 -k2,2 -k3,3V)
+      concat_csv ${alcDIR}/$(basename ${rel}) ${files}
+    done
+    [ -d ${dstdir}/alcpic ] && rm -rf ${dstdir}/alcpic
+    mv ${alcDIR} ${dstdir}/alcpic
+  fi
+fi
+
 popd > /dev/null
 # cd ${srcdir}
 # ${bindir}/../xnat/xnat_lookup.py -k -r -o ${dstdir}/subject_ids.csv NCANDA_S0*
