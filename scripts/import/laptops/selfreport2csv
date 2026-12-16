@@ -264,6 +264,12 @@ def main():
     # 5. Set completion fields (and survey tokens) per Import form
     upload = set_completion_fields(upload, responded, data, import_api)
 
+    # 5b. Never overwrite anything already in Import: only send fields that
+    #     are still empty there
+    if not args.all_fields:
+        upload = drop_values_already_in_import(upload, import_api,
+                                               args.verbose)
+
 
     # 5. Write out data
     written_files = write_records(upload,
@@ -315,6 +321,10 @@ def _parse_args(input_args: List[str] = None) -> argparse.Namespace:
                    "Doesn't prevent --verbose from printing debug info.")
     p.add_argument('--no-upload', action='store_true',
                    help="Don't invoke csv2redcap after writing to output_dir")
+    p.add_argument('--all-fields', action='store_true',
+                   help="Write every mapped field, including ones Import "
+                   "already has a value for (for checking the mapping; "
+                   "implies --no-upload)")
     p.add_argument('--all', action='store_true',
                     help='Return all data regardlesss of completeness')
 
@@ -335,6 +345,8 @@ def _parse_args(input_args: List[str] = None) -> argparse.Namespace:
     cli.add_standard_params(p)  # -v, -p, -t
 
     args = p.parse_args(input_args)
+    if args.all_fields:
+        args.no_upload = True
 
     args.date_begin = None  # default - pull all
     if args.last_month:
@@ -804,6 +816,84 @@ def set_completion_fields(upload: pd.DataFrame,
 
     return upload
 
+def _norm(v) -> str:
+    """Value as REDCap compares it: blank for missing, no trailing .0"""
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return ''
+    v = str(v).strip()
+    if v.lower() == 'nan':
+        return ''
+    return re.sub(r'^(-?\d+)\.0$', r'\1', v)
+
+
+def drop_values_already_in_import(upload: pd.DataFrame,
+                                  import_api: rc.Project,
+                                  verbose: bool = False,
+                                  chunk: int = 150) -> pd.DataFrame:
+    """
+    Blank every field that already has a value in Imported from Laptops, so
+    a record's file only carries what is still empty there. Files are
+    rewritten when new forms arrive (write_records), and csv2redcap writes
+    whatever non-blank values a file has to any form that is not Complete;
+    this keeps those rewrites from changing anything already in Import.
+
+    - Forms marked Complete (2) in Import get nothing at all.
+    - A form status is only sent for a form that has no status yet, or
+      status 0 (Incomplete) and no data (REDCap's value for a form nobody
+      has entered).
+    """
+    ids = upload.index.tolist()
+    cols = [c for c in upload.columns if c != 'redcap_data_access_group']
+    if not ids or not cols:
+        return upload
+
+    frames = []
+    for i in range(0, len(cols), chunk):
+        part = cols[i:i + chunk]
+        d = import_api.export_records(records=ids,
+                                      fields=[import_api.def_field] + part,
+                                      format_type='df',
+                                      df_kwargs={'dtype': str})
+        if import_api.def_field in d.columns:
+            d = d.set_index(import_api.def_field)
+        frames.append(d)
+    existing = pd.concat(frames, axis=1)
+    existing = existing.loc[:, ~existing.columns.duplicated()]
+    common = upload.index.intersection(existing.index)
+    if not len(common):
+        return upload
+
+    current = (existing.reindex(index=common, columns=cols)
+               .apply(lambda col: col.map(_norm)))
+    has = current != ''
+    field_form = {f['field_name']: f['form_name'] for f in import_api.metadata}
+    statuses = [c for c in cols if c.endswith('_complete')]
+
+    drop = has.copy()
+    for st in statuses:
+        form = st[:-len('_complete')]
+        form_cols = [c for c in cols if field_form.get(c) == form]
+        form_data = (has[form_cols].any(axis=1) if form_cols
+                     else pd.Series(False, index=common))
+        untouched = (current[st] == '0') & ~form_data
+        drop[st] = has[st] & ~untouched
+        complete = current[st] == '2'
+        for c in form_cols + [st]:
+            drop[c] = drop[c] | complete
+
+    upload = upload.astype(object).copy()
+    sub = upload.loc[common, cols]
+    if verbose:
+        sending = sub.apply(lambda col: col.map(_norm)) != ''
+        kept = (sending & drop & (sub.apply(lambda col: col.map(_norm))
+                                  != current)).sum().sum()
+        print(f"Already in Import, left as is: {int((sending & drop).sum().sum())} "
+              f"values in {int((sending & drop).any(axis=1).sum())} records "
+              f"({int(kept)} of them differ from Self-Report)")
+    upload.loc[common, cols] = sub.mask(drop)
+    return upload
+
+
 def write_records(
     upload: pd.DataFrame,
     output_dir: Path,
@@ -815,14 +905,16 @@ def write_records(
     DAG-based subdirectory of `output_dir` and return list of paths written to
     """
     written_files: List[Path] = []
-    status_cols = [c for c in upload.columns if c.endswith('_complete')]
     for _, row in upload.reset_index().iterrows():
-        # No Import form has a response: nothing to send (uploading would
-        # only create a bare record_id in the Import project)
-        if not row[status_cols].notna().any():
+        # Only the fields that carry a value: anything already in Import was
+        # blanked by drop_values_already_in_import
+        row = row[row.map(_norm) != '']
+        # Nothing left to send (uploading would only touch the record_id)
+        if not [c for c in row.index
+                if c not in ('record_id', 'redcap_data_access_group')]:
             continue
-        dag = row['redcap_data_access_group']
-        if pd.isnull(dag):
+        dag = row.get('redcap_data_access_group')
+        if dag is None or pd.isnull(dag):
             dag = 'none'
         out_dir = output_dir / dag / 'self_report'
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -831,8 +923,9 @@ def write_records(
         out = pd.DataFrame(row).transpose()
         new_text = out.to_csv(index=False, quoting=csv.QUOTE_ALL)
         # Rewrite when the content changed (e.g. a form completed after the
-        # record was first transmitted), not only when the file is new.
-        # csv2redcap protects Import forms already marked Complete.
+        # record was first transmitted), not only when the file is new. The
+        # file only holds values still empty in Import, so rewriting it
+        # never changes what is already there.
         if (overwrite or not out_path.exists()
                 or out_path.read_text() != new_text):
             out_path.write_text(new_text)
