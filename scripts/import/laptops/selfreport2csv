@@ -145,7 +145,9 @@ IMPORT_RENAMES = {
     'lssaga1_youth_dm5b_state_v2': 'lssaga1_youth_dm5b_state',
     # apparent typos in Self-Report variable names
     'lssaga1_youth_m1h3_mh3_1': 'lssaga1_youth_mh3_mh3_1',
-    'lssaga1_youth_mh6aspecify2': 'lssaga1_youth_mh6aspecify2_2',
+    'lssaga1_youth_mh6aspecify2': 'lssaga1_youth_mh6aspecify2_2',  # Sleep Med #2
+    'lssaga1_youth_mh3_set2_mh3_16v2': 'lssaga1_youth_mh3_set2_mh3_16',
+    'lssaga1_youth_mh3_16specify_v2': 'lssaga1_youth_mh3_16specify',
     'limesurvey_ssaga_part1_youth_timestamp': 'lssaga1_youth_completed',
 
     # --- MRI report / PLUS ---
@@ -171,6 +173,56 @@ SLEEP_NIGHT_PREFIXES = ['sleepeve', 'sleeppre', 'sleepmor']
 # Redcap dropdown whose LimeSurvey counterpart stored the state abbreviation
 STATE_FIELD = ('lssaga1_youth_dm5b_state_v2', 'lssaga1_youth_dm5b_state')
 
+# ASR "please describe" text: Self-Report keeps the section in the name
+# (youthreport1_asr_section2_asr09b), Import and Data Entry do not
+# (youthreport1_asr09b).
+ASR_DESCRIBE = re.compile(
+    r'^youthreport1_asr_section\d+_'
+    r'(asr(?:06|09|29|40|46|56d|58|66|70|77|79|84|85|92|100)b)$')
+
+# SSAGA part 1 health items ask "since your last interview". LimeSurvey stored
+# these under the *lv names (lssaga1_youth_mh3lv_mh3_1lv, mh4alv, mh6a_1lv,
+# ...); the plain names hold the lifetime version from the full SSAGA. Use the
+# lv name whenever Import has one (see import_name).
+SSAGA_LV_GROUP = re.compile(
+    r'^lssaga1_youth_(mh3_set2|mh3_set3|mh3|mh8a)_(mh3_|mh8a)')
+
+# Values copied to a second Import field that LimeSurvey also filled
+# (youthreport1_site2 is the site field Data Entry has).
+COPY_FIELDS = {
+    'youthreport1_site': ['youthreport1_site2', 'lssaga1_youth_site'],
+}
+
+# Youth Report 1: LimeSurvey stored Yes/No answers as Y/N; the Redcap
+# instruments code them 1/0. Converted to Y/N except for these, which Import
+# has always held as 1/0.
+YR1_YN_SOURCES = ['youth_report_1', 'youth_report_1_cddr', 'youth_report_1_fhi',
+                  'youth_report_1_tbi', 'youth_report_pre']
+YR1_KEEP_01 = {
+    'youthreport1_cddr180a', 'youthreport1_cddr179a', 'youthreport1_cddr13a1yr',
+    'youthreport1_cddr14aa1yr', 'youthreport1_dm14dph', 'youthreport1_hy10mhv2',
+    'youthreport1_hy9headv2',
+}
+YESNO_CHOICES = re.compile(
+    r"^( *0, *No(t selected)? *\| *1, *Yes| *1, *Yes *\| *0, *No(t selected)? *)"
+    r"( *\| *2, *Not Sure *)?$")
+
+
+def import_name(col: str, import_fields=None) -> str:
+    """
+    The Imported from Laptops name for a Self-Report export column:
+    checkbox ___ -> _, IMPORT_RENAMES, ASR describe text, and (when the
+    Import field list is given) the SSAGA since-last-interview *lv names.
+    """
+    name = re.sub('___', '_', col)
+    name = IMPORT_RENAMES.get(name, name)
+    name = ASR_DESCRIBE.sub(r'youthreport1_\1', name)
+    if import_fields is not None and name.startswith('lssaga1_youth_mh'):
+        lv = SSAGA_LV_GROUP.sub(r'lssaga1_youth_\1lv_\2', name) + 'lv'
+        if lv in import_fields:
+            name = lv
+    return name
+
 
 def main():
     """
@@ -195,7 +247,7 @@ def main():
     data = coalesce_rpir_fields(data)
 
     # 2. Transform checkbox names to "normal" name
-    data = rename_columns(data)
+    data = rename_columns(data, set(import_api.field_names))
 
     # 3. Translate binary vars (0,1) to text (Y,N)
     data = convert_bin_vars(data)
@@ -478,7 +530,7 @@ def coalesce_rpir_fields(data: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def rename_columns(data: pd.DataFrame) -> pd.DataFrame:
+def rename_columns(data: pd.DataFrame, import_fields=None) -> pd.DataFrame:
     """
     Translate Redcap-isms to stay consistent with previous LimeSurvey imports.
 
@@ -487,13 +539,21 @@ def rename_columns(data: pd.DataFrame) -> pd.DataFrame:
     they were single-shot truefalse fields.
 
     Additionally, we rename the survey-specific Redcap fields to map onto
-    previously established LimeSurvey metadata (see IMPORT_RENAMES).
+    previously established LimeSurvey metadata (see import_name), and copy
+    the few values LimeSurvey also stored under a second name (COPY_FIELDS).
 
     redcap_survey_identifier is left as-is here; set_completion_fields copies
     it into the token field of each Import form that has a response.
     """
-    data.rename(columns=lambda x: re.sub('___', '_', x), inplace=True)
-    data.rename(columns=IMPORT_RENAMES, inplace=True)
+    data = data.rename(columns=lambda x: import_name(x, import_fields))
+    dup = data.columns[data.columns.duplicated()].unique().tolist()
+    if dup:
+        raise ValueError(f"Renaming would merge columns: {dup}")
+    for src, targets in COPY_FIELDS.items():
+        if src in data.columns:
+            for t in targets:
+                if t not in data.columns:
+                    data[t] = data[src]
 
     return data
 
@@ -532,8 +592,34 @@ def recode_values(data: pd.DataFrame, api: rc.Project) -> pd.DataFrame:
       "CA". Choices without an abbreviation keep their label text.
     - Sleep study night: Redcap radio SQ001/SQ002 -> LimeSurvey's
       sleep*_night_sq001 / _sq002, "Y" for the chosen night, blank otherwise.
+    - Youth Report 1 Yes/No items: 1/0 -> Y/N (except YR1_KEEP_01), and
+      checkbox options checked/unchecked -> Y/blank, as LimeSurvey stored them.
     """
     meta = {f['field_name']: f for f in api.metadata}
+
+    yr1_yn = {
+        import_name(f['field_name'])
+        for f in api.metadata
+        if f['form_name'] in YR1_YN_SOURCES and (
+            f['field_type'] == 'yesno'
+            or (f['field_type'] in ('radio', 'dropdown')
+                and YESNO_CHOICES.match(
+                    f.get('select_choices_or_calculations') or '')))
+    } - YR1_KEEP_01
+    for col in sorted(yr1_yn & set(data.columns)):
+        data[col] = data[col].map(
+            lambda v: {'1': 'Y', '0': 'N'}.get(str(v).strip(), v)
+            if pd.notna(v) else v)
+    yr1_boxes = {
+        import_name(f"{f['field_name']}___{c.split(',')[0].strip().lower()}")
+        for f in api.metadata
+        if f['form_name'] in YR1_YN_SOURCES and f['field_type'] == 'checkbox'
+        for c in (f.get('select_choices_or_calculations') or '').split('|')
+        if c.strip()
+    }
+    for col in sorted(yr1_boxes & set(data.columns)):
+        data[col] = data[col].map(
+            lambda v: 'Y' if str(v).strip() == '1' else None)
 
     src_name, dst = STATE_FIELD
     if src_name in meta and dst in data.columns:
