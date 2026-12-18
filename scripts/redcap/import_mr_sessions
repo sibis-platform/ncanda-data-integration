@@ -496,23 +496,17 @@ def get_siemens_baseline(rows):
                 return match.group(1).strip()
     return ''
 
-def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, verbose=False):
-    try:
-        experiment = xnat.select.experiments[eid]
-        src = '/archive/projects/{}/subjects/{}/experiments/{}'.format(
-            experiment.project, experiment.subject_id, eid)
-        if scan:
-            src += '/scans/{}'.format(scan)
+def read_scanner_software_version(xnat, eid, scan=None, verbose=False):
+    # Read (0018,1020) from one series (or an arbitrary file of the session if
+    # scan is None). Returns '' if the tag is missing or empty; raises if the
+    # dicomdump request itself fails.
+    experiment = xnat.select.experiments[eid]
+    src = '/archive/projects/{}/subjects/{}/experiments/{}'.format(
+        experiment.project, experiment.subject_id, eid)
+    if scan:
+        src += '/scans/{}'.format(scan)
 
-        rows = dicomdump_rows(xnat, src, SOFTWARE_VERSIONS_TAG)
-    except Exception as err_msg:
-        slog.info(str(redcap_visit_id) + "-" + hashlib.sha1(str(eid).encode()).hexdigest()[0:6],
-                  "WARNING: could not read software version from DICOM header",
-                  info="dicomdump request to XNAT failed. Software version left empty; rerun script for subject and visit.",
-                  xnat_eid=eid,
-                  scan=str(scan),
-                  err_msg=str(err_msg))
-        return ''
+    rows = dicomdump_rows(xnat, src, SOFTWARE_VERSIONS_TAG)
 
     version = ''
     for row in rows:
@@ -545,6 +539,64 @@ def get_scanner_software_version(xnat, eid, scan=None, redcap_visit_id=None, ver
             print("INFO: no Siemens baseline string found for", eid, scan)
 
     return version
+
+
+def get_scanner_software_version(xnat, candidates, redcap_visit_id=None, verbose=False):
+    # (0018,1020) is not populated in every series of a session (e.g. some GE
+    # T1 series come back empty while the BOLD/DTI series of the same session
+    # carry the full value), so try each candidate (eid, scan) in order and
+    # return the first non-empty value. scan=None means "any file in session".
+    errors = []
+    seen = set()
+    for (eid, scan) in candidates:
+        if not eid or (eid, scan) in seen:
+            continue
+        seen.add((eid, scan))
+        try:
+            version = read_scanner_software_version(xnat, eid, scan, verbose)
+        except Exception as err_msg:
+            errors.append('%s/%s: %s' % (eid, scan, err_msg))
+            continue
+        if version:
+            if verbose:
+                print("INFO: software version", repr(version), "for", redcap_visit_id, "found in", eid, scan,
+                      "after", len(seen) - 1, "empty/failed series")
+            return version
+
+    # Only raise an issue if XNAT requests failed; a tag that is genuinely
+    # absent from every series is not something rerunning would fix.
+    if errors:
+        slog.info(str(redcap_visit_id) + "-" + hashlib.sha1(' '.join(errors).encode()).hexdigest()[0:6],
+                  "WARNING: could not read software version from DICOM header",
+                  info="dicomdump request to XNAT failed for some series and no other series had a "
+                       "Software Versions value. Software version left empty; rerun script for subject and visit.",
+                  series_tried=len(seen),
+                  err_msg=' | '.join(errors))
+    elif verbose:
+        print("INFO: no Software Versions (0018,1020) value in any of", len(seen), "series for", redcap_visit_id)
+    return ''
+
+
+def scanner_software_candidates(result, usable_scans_list, first_eid):
+    # Series the visit actually uses first (T1 first, as before), then any
+    # other usable series, then an arbitrary file per session.
+    candidates = []
+    for field in ['mri_series_t1', 'mri_series_rsfmri', 'mri_series_dti60b1000', 'mri_series_t2',
+                  'mri_series_dti6b500pepolar', 'mri_series_dti30b400', 'mri_series_rsfmri_fieldmap',
+                  'mri_series_dti_fieldmap']:
+        for token in (result.get(field) or '').split():
+            if '/' in token:
+                candidates.append(tuple(token.split('/', 1)))
+    for (scan_type, eid, url, scan) in (usable_scans_list or []):
+        candidates.append((eid, str(scan)))
+    eids = []
+    for (eid, _) in candidates:
+        if eid not in eids:
+            eids.append(eid)
+    if first_eid and first_eid not in eids:
+        eids.append(first_eid)
+    candidates += [(eid, None) for eid in eids]
+    return candidates
 
 
 #
@@ -742,14 +794,6 @@ def get_xnat_data(session,red2cas, redcap_key, xnat, xnat_sid, xnat_pid, pipe_id
     struct_eid = get_eid_from_scan_list(scans_by_type,'t2fse')
     result['mri_series_t1'] = encode_session_and_scan(scans_by_type, ['t1spgr', 'mprage'],struct_eid)
 
-    # Scanner software version from the DICOM header of the T1 series
-    # (falls back to the first session if there is no usable T1)
-    if result['mri_series_t1']:
-        (sw_eid, sw_scan) = result['mri_series_t1'].split('/', 1)
-    else:
-        (sw_eid, sw_scan) = (first_eid, None)
-    result['mri_scanner_software'] = get_scanner_software_version(xnat, sw_eid, sw_scan, redcap_visit_id, verbose)
-
     # Get fieldmap series for the DTI and the rs-fMRI scans
     if 'dti60b1000' in list(scans_by_type.keys()) and 'dti6b500pepolar' in list(scans_by_type.keys()) :
         # Make sure all scans  are from the same experiment
@@ -881,6 +925,12 @@ def get_xnat_data(session,red2cas, redcap_key, xnat, xnat_sid, xnat_pid, pipe_id
                 result['mri_adni_phantom_eid'] = phantom_scans[0]
             else:
                 result['mri_adni_phantom'] = '3'  # Missing
+
+    # Scanner software version from the DICOM headers. Done here, after all
+    # series are selected, so we can fall back from the T1 to other series.
+    result['mri_scanner_software'] = get_scanner_software_version(
+        xnat, scanner_software_candidates(result, usable_scans_list, first_eid),
+        redcap_visit_id, verbose)
 
     # Get custom variables of the "Reading" group
     try:
